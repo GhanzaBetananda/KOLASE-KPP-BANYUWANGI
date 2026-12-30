@@ -72,7 +72,7 @@ export default function Editor({
   const [isPlaying, setIsPlaying] = useState(false);
   const [draggedIndex, setDraggedIndex] = useState(null);
   const videoRefs = useRef([]);
-  const [downloadStatus, setDownloadStatus] = useState<'idle' | 'processing' | 'success' | 'failed'>('idle');
+  const [downloadStatus, setDownloadStatus] = useState('idle');
   const [downloadProgress, setDownloadProgress] = useState(0);
 
   const accept =
