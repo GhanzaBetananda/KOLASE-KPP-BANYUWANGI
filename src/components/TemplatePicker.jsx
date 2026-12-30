@@ -1,9 +1,31 @@
 import { Film, Image as ImageIcon } from 'lucide-react';
 import { TEMPLATES } from '../templates';
 
+const LOGO_FILES = ['1.png', '2.png', '3.png'];
+
 export default function TemplatePicker({ onSelect }) {
   return (
     <section className="px-4 py-8 max-w-xl mx-auto space-y-6">
+      {/* Logo atas */}
+      <div className="flex flex-col items-center gap-4">
+        <div className="flex items-center justify-center gap-6 flex-wrap">
+          {LOGO_FILES.map((file, i) => (
+            <img
+              key={i}
+              src={`/templates/${file}`}
+              alt={`Logo ${i + 1}`}
+              className="w-20 h-20 object-contain rounded-lg bg-white shadow-sm border border-slate-200"
+              onError={(e) => {
+                e.target.style.display = 'none';
+              }}
+            />
+          ))}
+        </div>
+        <p className="text-sm font-semibold text-slate-700 text-center">
+          Kantor Pencarian dan Pertolongan Banyuwangi
+        </p>
+      </div>
+
       <div className="text-center">
         <h1 className="text-2xl font-bold text-slate-900 tracking-tight">
           Pembuat Kolase
