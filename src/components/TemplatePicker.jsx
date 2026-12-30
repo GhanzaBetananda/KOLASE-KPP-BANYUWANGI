@@ -31,8 +31,7 @@ export default function TemplatePicker({ onSelect }) {
           Pembuat Kolase
         </h1>
         <p className="text-slate-600 mt-1">
-          Buat kolase foto atau video langsung di browser, tanpa mengunggah ke
-          server.
+          Buat kolase foto atau video kegiatan.
         </p>
       </div>
 
