@@ -17,11 +17,10 @@ import {
 import { renderPhotoCollage, drawTitleAndDateReady } from '../utils/canvasRenderer';
 import { renderVideoCollage } from '../utils/videoRenderer';
 import { loadImageWithExif } from '../utils/exif';
-import { slugify } from '../utils/format';
+import { slugify, downloadBlob, downloadDataUrl } from '../utils/format';
 import TitleInput, { formatTanggal } from './TitleInput';
 import Uploader from './Uploader';
 import MediaBoxEditor from './MediaBoxEditor';
-import Download from './Download';
 
 const EMPTY_ITEM = {
   file: null,
@@ -73,6 +72,8 @@ export default function Editor({
   const [isPlaying, setIsPlaying] = useState(false);
   const [draggedIndex, setDraggedIndex] = useState(null);
   const videoRefs = useRef([]);
+  const [downloadStatus, setDownloadStatus] = useState<'idle' | 'processing' | 'success' | 'failed'>('idle');
+  const [downloadProgress, setDownloadProgress] = useState(0);
 
   const accept =
     template.type === 'video' ? 'video/mp4,video/mov,video/webm,video/*' : 'image/*';
@@ -244,7 +245,9 @@ export default function Editor({
   const downloadImage = useCallback(async () => {
     if (!template) return;
     setIsProcessing(true);
-    setProgress(0);
+    setDownloadStatus('processing');
+    setDownloadProgress(0);
+    setError(null);
     try {
       const dataUrl = await renderPhotoCollage({
         template,
@@ -265,9 +268,17 @@ export default function Editor({
       setResultBlob(null);
       setResultFileName(fileName);
       setIsProcessing(false);
+      setDownloadStatus('success');
+      // Trigger unduhan otomatis
+      try {
+        downloadDataUrl(dataUrl, fileName);
+      } catch (dlErr) {
+        setDownloadStatus('failed');
+      }
     } catch (err) {
       setError('Gagal menghasilkan gambar: ' + err.message);
       setIsProcessing(false);
+      setDownloadStatus('failed');
     }
   }, [template, media, title, date, downloadFormat, setIsProcessing, setProgress, setError, setResultUrl, setResultType, setResultBlob, setResultFileName]);
 
@@ -275,7 +286,8 @@ export default function Editor({
   const downloadVideo = useCallback(async () => {
     if (!template) return;
     setIsProcessing(true);
-    setProgress(0);
+    setDownloadStatus('processing');
+    setDownloadProgress(0);
     setError(null);
     const abort = new AbortController();
     try {
@@ -319,7 +331,10 @@ export default function Editor({
         templateUrl,
         videoInputs,
         audioOption,
-        onProgress: (r) => setProgress(r),
+        onProgress: (r) => {
+          setDownloadProgress(r);
+          setProgress(r);
+        },
         signal: abort.signal,
       });
 
@@ -331,6 +346,13 @@ export default function Editor({
       setResultType('video');
       setResultFileName(fileName);
       setIsProcessing(false);
+      setDownloadStatus('success');
+      // Trigger unduhan otomatis
+      try {
+        downloadBlob(blob, fileName);
+      } catch (dlErr) {
+        setDownloadStatus('failed');
+      }
     } catch (err) {
       if (err.message === 'Dibatalkan') {
         setError('Pengunduhan dibatalkan.');
@@ -338,14 +360,10 @@ export default function Editor({
         setError('Gagal menghasilkan video: ' + err.message);
       }
       setIsProcessing(false);
+      setDownloadStatus('failed');
     }
     return () => abort.abort();
-  }, [template, media, title, audioOption, setIsProcessing, setProgress, setError, setResultBlob, setResultUrl, setResultType, setResultFileName]);
-
-  const handleDownload = () => {
-    if (template.type === 'video') downloadVideo();
-    else downloadImage();
-  };
+  }, [template, media, title, date, audioOption, setIsProcessing, setProgress, setError, setResultBlob, setResultUrl, setResultType, setResultFileName]);
 
   const handleCancel = () => {
     // abort handled via re-running; isProcessing reset by caller UI
@@ -584,8 +602,8 @@ export default function Editor({
     );
   }
 
-  const isComplete =
-    media.every((m) => m && m.type && m.url) || resultUrl || resultBlob;
+  const missingCount = media.filter((m) => !m || !m.type || !m.url).length;
+  const isComplete = missingCount === 0;
 
   return (
     <section className="px-4 py-6 max-w-xl mx-auto space-y-6">
@@ -604,26 +622,41 @@ export default function Editor({
           onDateChange={onDateChange}
         />
         <div className="flex gap-2">
-          {resultUrl || resultBlob ? (
+          {template.type === 'video' ? (
             <button
               type="button"
-              onClick={handleDownload}
-              disabled={isProcessing}
-              className="px-4 py-2.5 rounded-xl bg-amber-600 text-white font-semibold hover:bg-amber-700 disabled:opacity-60 flex items-center gap-2"
+              onClick={downloadVideo}
+              disabled={isProcessing || missingCount > 0}
+              className="px-4 py-2.5 rounded-xl bg-slate-900 text-white font-semibold hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 min-w-[120px]"
             >
               <DownloadIcon className="w-4 h-4" />
-              Unduh Hasil
+              {downloadStatus === 'processing'
+                ? `Memproses ${Math.round(downloadProgress * 100)}%`
+                : downloadStatus === 'success'
+                  ? 'Unduhan selesai'
+                  : missingCount > 0
+                    ? `Lengkapi ${missingCount} video lagi`
+                    : 'Unduh Video'}
             </button>
           ) : (
             <button
               type="button"
-              onClick={handleDownload}
-              disabled={!isComplete || isProcessing}
-              className="px-4 py-2.5 rounded-xl bg-slate-900 text-white font-semibold hover:bg-slate-800 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2"
+              onClick={downloadImage}
+              disabled={isProcessing || missingCount > 0}
+              className="px-4 py-2.5 rounded-xl bg-amber-600 text-white font-semibold hover:bg-amber-700 disabled:opacity-50 disabled:cursor-not-allowed flex items-center gap-2 min-w-[120px]"
             >
               <DownloadIcon className="w-4 h-4" />
-              Unduh
+              {downloadStatus === 'processing' ? 'Sedang memproses...' : missingCount > 0 ? `Lengkapi ${missingCount} foto lagi` : 'Unduh Foto'}
             </button>
+          )}
+          {downloadStatus === 'failed' && resultUrl && (
+            <a
+              href={resultUrl}
+              download={resultFileName}
+              className="text-xs text-amber-600 underline hover:text-amber-800"
+            >
+              Simpan hasil
+            </a>
           )}
         </div>
       </div>
@@ -692,20 +725,6 @@ export default function Editor({
           onClose={() => setActiveBox(null)}
         />
       )}
-
-      <Download
-        type={resultType}
-        url={resultType === 'image' ? resultUrl : null}
-        blob={resultType === 'video' ? resultBlob : null}
-        fileName={resultFileName}
-        format={downloadFormat}
-        onFormatChange={setDownloadFormat}
-        isProcessing={isProcessing}
-        progress={progress}
-        onDownload={() => {
-          // Already handled by button; kept for interface
-        }}
-      />
     </section>
   );
 }
