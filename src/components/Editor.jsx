@@ -21,6 +21,7 @@ import { slugify, downloadBlob, downloadDataUrl } from '../utils/format';
 import TitleInput, { formatTanggal } from './TitleInput';
 import Uploader from './Uploader';
 import MediaBoxEditor from './MediaBoxEditor';
+import VideoClipEditor from './VideoClipEditor';
 
 const EMPTY_ITEM = {
   file: null,
@@ -66,6 +67,8 @@ export default function Editor({
   setDownloadFormat,
   audioOption,
   setAudioOption,
+  videoDuration,
+  setVideoDuration,
   onBack,
 }) {
   const [previewUrl, setPreviewUrl] = useState(null);
@@ -110,6 +113,9 @@ export default function Editor({
       duration: 0,
       videoWidth: 0,
       videoHeight: 0,
+      // Untuk klip video (trim)
+      start: 0,
+      end: 0,
     };
 
     if (isVideo) {
@@ -125,6 +131,8 @@ export default function Editor({
       base.video = v;
       base.videoWidth = v.videoWidth || 0;
       base.videoHeight = v.videoHeight || 0;
+      base.start = 0;
+      base.end = base.duration;
     } else {
       const { image, orientation } = await loadImageWithExif(file);
       base.image = image;
@@ -153,50 +161,95 @@ export default function Editor({
     async (files) => {
       if (!template) return;
       if (!validateSize(files)) return;
-      if (files.length !== template.mediaCount) {
-        setError(
-          `Harus tepat ${template.mediaCount} berkas. Anda memilih ${files.length} berkas.`
-        );
-        return;
+      if (template.type === 'video') {
+        // Video: klip boleh banyak per kotak, didistribusikan berurutan
+        setError(null);
+        const processed = await Promise.all(files.map(processFile));
+        setMedia((prev) => {
+          const next = [...prev];
+          let pi = 0;
+          let boxIdx = 0;
+          while (pi < processed.length) {
+            if (!next[boxIdx].clips) next[boxIdx].clips = [];
+            next[boxIdx].clips.push(processed[pi]);
+            pi++;
+            boxIdx = (boxIdx + 1) % next.length;
+          }
+          return next;
+        });
+      } else {
+        // Foto: jika lebih dari jumlah kotak, error. Jika kurang, isi berurutan.
+        if (files.length > template.mediaCount) {
+          setError(
+            `Terlalu banyak berkas. Maksimum ${template.mediaCount} berkas. Anda memilih ${files.length} berkas.`
+          );
+          return;
+        }
+        setError(null);
+        const processed = await Promise.all(files.map(processFile));
+        setMedia((prev) => {
+          const next = [...prev];
+          let pi = 0;
+          for (let i = 0; i < next.length && pi < processed.length; i++) {
+            if (!next[i] || !next[i].type) {
+              next[i] = processed[pi];
+              pi++;
+            }
+          }
+          return next;
+        });
       }
-      setError(null);
-      const processed = await Promise.all(files.map(processFile));
-      setMedia(processed);
     },
     [template, processFile, setMedia, setError, validateSize]
   );
 
-  const replaceFile = useCallback(
+  const processSingleFile = useCallback(
     async (file, index) => {
       if (!template) return;
       if (!validateSize([file])) return;
-      const isVideo = file.type.startsWith('video/');
-      if (template.type === 'video' && !isVideo) {
-        setError('Kolase 2 hanya menerima video.');
-        return;
-      }
-      if (template.type === 'photo' && isVideo) {
+      if (template.type === 'photo' && file.type.startsWith('video/')) {
         setError('Kolase foto hanya menerima gambar.');
         return;
       }
       setError(null);
       const item = await processFile(file);
-      setMedia((prev) => {
-        const next = [...prev];
-        next[index] = item;
-        return next;
-      });
+      if (template.type === 'video') {
+        setMedia((prev) => {
+          const next = [...prev];
+          if (!next[index].clips) next[index].clips = [];
+          next[index].clips.push(item);
+          return next;
+        });
+      } else {
+        setMedia((prev) => {
+          const next = [...prev];
+          next[index] = item;
+          return next;
+        });
+      }
     },
-    [template, processFile, setMedia, setError]
+    [template, processFile, setMedia, setError, validateSize]
+  );
+
+  const replaceFileViaPicker = useCallback(
+    (index) => {
+      replaceInputRef.current?.setAttribute('data-index', String(index));
+      replaceInputRef.current?.click();
+    },
+    []
   );
 
   const removeItem = useCallback((index) => {
     setMedia((prev) => {
       const next = [...prev];
-      next[index] = emptyItem();
+      if (template.type === 'video') {
+        next[index] = { ...next[index], clips: [] };
+      } else {
+        next[index] = emptyItem();
+      }
       return next;
     });
-  }, [setMedia]);
+  }, [setMedia, template]);
 
   const moveItem = useCallback((from, to) => {
     setMedia((prev) => {
@@ -211,6 +264,46 @@ export default function Editor({
     setMedia((prev) => {
       const next = [...prev];
       next[index] = { ...next[index], ...patch };
+      return next;
+    });
+  }, [setMedia]);
+
+  const removeClip = useCallback((boxIndex, clipIndex) => {
+    setMedia((prev) => {
+      const next = [...prev];
+      const box = next[boxIndex];
+      if (box && box.clips) {
+        const clips = [...box.clips];
+        clips.splice(clipIndex, 1);
+        next[boxIndex] = { ...box, clips };
+      }
+      return next;
+    });
+  }, [setMedia]);
+
+  const updateClip = useCallback((boxIndex, clipIndex, patch) => {
+    setMedia((prev) => {
+      const next = [...prev];
+      const box = next[boxIndex];
+      if (box && box.clips) {
+        const clips = [...box.clips];
+        clips[clipIndex] = { ...clips[clipIndex], ...patch };
+        next[boxIndex] = { ...box, clips };
+      }
+      return next;
+    });
+  }, [setMedia]);
+
+  const reorderClips = useCallback((boxIndex, fromIndex, toIndex) => {
+    setMedia((prev) => {
+      const next = [...prev];
+      const box = next[boxIndex];
+      if (box && box.clips) {
+        const clips = [...box.clips];
+        const [removed] = clips.splice(fromIndex, 1);
+        clips.splice(toIndex, 0, removed);
+        next[boxIndex] = { ...box, clips };
+      }
       return next;
     });
   }, [setMedia]);
@@ -318,19 +411,33 @@ export default function Editor({
 
       const templateUrl = burnCanvas.toDataURL('image/jpeg', 0.95);
 
-      const videoInputs = media.map((m) => ({
-        url: m.url,
-        duration: m.duration || 0,
-        loop: true,
-        videoWidth: m.videoWidth || 0,
-        videoHeight: m.videoHeight || 0,
-      }));
+      // Susun videoInputs dari semua klip di semua kotak
+      const videoInputs = [];
+      media.forEach((m, boxIdx) => {
+        if (m.type !== 'video' || !m.clips) return;
+        m.clips.forEach((clip, clipIdx) => {
+          videoInputs.push({
+            boxIndex: boxIdx,
+            clipIndex: clipIdx,
+            url: clip.url,
+            start: clip.start || 0,
+            end: clip.end || clip.duration || 0,
+            duration: clip.duration || 0,
+            videoWidth: clip.videoWidth || 0,
+            videoHeight: clip.videoHeight || 0,
+            offsetX: clip.offsetX || 0,
+            offsetY: clip.offsetY || 0,
+            scale: clip.scale || 1,
+          });
+        });
+      });
 
       const { blob, url } = await renderVideoCollage({
         template,
         templateUrl,
         videoInputs,
         audioOption,
+        duration: videoDuration,
         onProgress: (r) => {
           setDownloadProgress(r);
           setProgress(r);
@@ -394,7 +501,13 @@ export default function Editor({
   // ---------- Render kotak ----------
   const renderBoxCard = (box, i) => {
     const m = media[i];
-    const hasMedia = m && m.type && m.url;
+    const isPhotoTemplate = template.type === 'photo';
+    const isVideoTemplate = template.type === 'video';
+    const clips = isVideoTemplate ? (m && m.clips ? m.clips : []) : [];
+    const hasClips = clips.length > 0;
+    const hasMedia = isPhotoTemplate ? (m && m.type && m.url) : hasClips;
+    const totalClipDuration = clips.reduce((sum, c) => sum + (c.duration || 0), 0);
+
     return (
       <div
         key={i}
@@ -413,6 +526,18 @@ export default function Editor({
           const j = Number(e.dataTransfer.getData('text/plain'));
           if (!isNaN(j) && j !== i) moveItem(j, i);
           setDraggedIndex(null);
+        }}
+        onClick={(e) => {
+          if (!hasMedia && isPhotoTemplate) {
+            e.stopPropagation();
+            replaceInputRef.current?.setAttribute('data-index', String(i));
+            replaceInputRef.current?.click();
+          }
+          if (!hasClips && isVideoTemplate) {
+            e.stopPropagation();
+            replaceInputRef.current?.setAttribute('data-index', String(i));
+            replaceInputRef.current?.click();
+          }
         }}
         className={`relative group rounded-xl border p-2 bg-white ${
           draggedIndex === i ? 'opacity-50 border-amber-500' : 'border-slate-200 hover:border-amber-300 hover:shadow-md'
@@ -437,8 +562,11 @@ export default function Editor({
           )}
         </div>
 
-        <div className="aspect-[4/5] rounded-lg overflow-hidden border border-slate-200 bg-slate-100 relative">
-          {hasMedia ? (
+        <div
+          className="rounded-lg overflow-hidden border border-slate-200 bg-slate-100 relative"
+          style={{ aspectRatio: `${box.w} / ${box.h}` }}
+        >
+          {isPhotoTemplate && hasMedia ? (
             m.type === 'image' ? (
               <img
                 src={m.url}
@@ -450,14 +578,35 @@ export default function Editor({
                 <Film className="w-8 h-8 text-slate-400" />
               </div>
             )
+          ) : isVideoTemplate && hasClips ? (
+            // Tampilkan klip pertama sebagai pratinjau kotak
+            <>
+              {clips[0].url ? (
+                <img
+                  src={clips[0].url}
+                  className="w-full h-full object-cover"
+                  alt={`Klip kotak ${i + 1}`}
+                />
+              ) : (
+                <div className="w-full h-full flex items-center justify-center bg-slate-200">
+                  <Film className="w-8 h-8 text-slate-400" />
+                </div>
+              )}
+              <div className="absolute bottom-1 left-1 right-1 p-1 bg-black/60 text-white text-[10px] leading-tight">
+                {clips.length} klip
+                {clips.length > 1 ? ` +${clips.length - 1}` : ''}
+                • {Math.round(totalClipDuration)} detik
+              </div>
+            </>
           ) : (
             <button
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
-                // input file tersedia di bawah, ditangani via ref
+                replaceInputRef.current?.setAttribute('data-index', String(i));
+                replaceInputRef.current?.click();
               }}
-              className="w-full h-full flex flex-col items-center justify-center text-xs text-slate-400"
+              className="w-full h-full flex flex-col items-center justify-center text-xs text-slate-400 hover:bg-slate-200"
             >
               <UploadIcon className="w-5 h-5 mb-1" />
               <span>Upload</span>
@@ -467,38 +616,75 @@ export default function Editor({
 
         {hasMedia ? (
           <div className="mt-2 flex gap-1">
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                setActiveBox(i);
-              }}
-              className="flex-1 py-1.5 rounded text-[11px] font-semibold border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-            >
-              Edit
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                // ganti via input tersembunyi
-                replaceInputRef.current?.setAttribute('data-index', String(i));
-                replaceInputRef.current?.click();
-              }}
-              className="px-2 py-1.5 rounded text-[11px] font-semibold border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
-            >
-              Ganti
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                removeItem(i);
-              }}
-              className="px-2 py-1.5 rounded text-[11px] font-semibold border border-slate-200 bg-white text-slate-600 hover:bg-red-50 hover:text-red-700"
-            >
-              <Trash2 className="w-3 h-3" />
-            </button>
+            {isVideoTemplate ? (
+              <>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActiveBox(i);
+                  }}
+                  className="flex-1 py-1.5 rounded text-[11px] font-semibold border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                >
+                  Edit Klip
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    replaceInputRef.current?.setAttribute('data-index', String(i));
+                    replaceInputRef.current?.click();
+                  }}
+                  className="px-2 py-1.5 rounded text-[11px] font-semibold border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                >
+                  Tambah Klip
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    removeItem(i);
+                  }}
+                  className="px-2 py-1.5 rounded text-[11px] font-semibold border border-slate-200 bg-white text-slate-600 hover:bg-red-50 hover:text-red-700"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </>
+            ) : (
+              <>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setActiveBox(i);
+                  }}
+                  className="flex-1 py-1.5 rounded text-[11px] font-semibold border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                >
+                  Edit
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    replaceInputRef.current?.setAttribute('data-index', String(i));
+                    replaceInputRef.current?.click();
+                  }}
+                  className="px-2 py-1.5 rounded text-[11px] font-semibold border border-slate-200 bg-white text-slate-700 hover:bg-slate-50"
+                >
+                  Ganti
+                </button>
+                <button
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    removeItem(i);
+                  }}
+                  className="px-2 py-1.5 rounded text-[11px] font-semibold border border-slate-200 bg-white text-slate-600 hover:bg-red-50 hover:text-red-700"
+                >
+                  <Trash2 className="w-3 h-3" />
+                </button>
+              </>
+            )}
           </div>
         ) : null}
       </div>
@@ -510,7 +696,7 @@ export default function Editor({
   const handleReplaceInput = async (e) => {
     const index = Number(e.target.dataset.index);
     const file = e.target.files?.[0];
-    if (file && index != null) await replaceFile(file, index);
+    if (file && index != null) await processSingleFile(file, index);
     e.target.value = '';
     e.target.removeAttribute('data-index');
   };
@@ -602,7 +788,11 @@ export default function Editor({
     );
   }
 
-  const missingCount = media.filter((m) => !m || !m.type || !m.url).length;
+  const missingCount = media.filter((m) => {
+    if (!m) return true;
+    if (template.type === 'video') return !m.clips || m.clips.length === 0;
+    return !m.type || !m.url;
+  }).length;
   const isComplete = missingCount === 0;
 
   return (
@@ -686,9 +876,40 @@ export default function Editor({
                 <AudioOption value="none" label="Tanpa" active={audioOption === 'none'} onSelect={setAudioOption} />
               </div>
             </div>
+
+            <div className="space-y-2">
+              <div className="flex items-center justify-between text-sm">
+                <span className="font-semibold text-slate-700">Durasi hasil</span>
+                <span className="text-slate-500">{videoDuration} detik</span>
+              </div>
+              <input
+                type="range"
+                min="1"
+                max="30"
+                step="1"
+                value={videoDuration}
+                onChange={(e) => setVideoDuration(parseInt(e.target.value))}
+                className="w-full accent-amber-500"
+              />
+              <div className="flex items-center gap-2">
+                <input
+                  type="number"
+                  min="1"
+                  max="30"
+                  value={videoDuration}
+                  onChange={(e) => {
+                    const v = Math.max(1, Math.min(30, parseInt(e.target.value) || 1));
+                    setVideoDuration(v);
+                  }}
+                  className="w-12 px-2 py-1.5 text-sm border border-slate-300 rounded-md text-center"
+                />
+                <span className="text-xs text-slate-500">detik</span>
+              </div>
+            </div>
+
             <p className="text-xs text-slate-500">
-              Durasi mengikuti video terpanjang; yang lebih pendek diulang.
-              Output 1080 × 1440 (MP4 H.264/AAC) untuk WhatsApp.
+              Durasi total hasil sesuai pilihan di atas. Output 1080 × 1440
+              (MP4 H.264/AAC, 30 fps) untuk WhatsApp.
             </p>
           </div>
         )}
@@ -715,15 +936,34 @@ export default function Editor({
       </div>
 
       {activeBox != null && media[activeBox] && (
-        <MediaBoxEditor
-          item={media[activeBox]}
-          box={template.boxes[activeBox]}
-          boxIndex={activeBox}
-          onUpdate={(patch) => updateItem(activeBox, patch)}
-          onReplace={(file) => replaceFile(file, activeBox)}
-          onDelete={() => removeItem(activeBox)}
-          onClose={() => setActiveBox(null)}
-        />
+        <>
+          {template.type === 'video' ? (
+            <VideoClipEditor
+              box={media[activeBox]}
+              boxIndex={activeBox}
+              boxTemplate={template.boxes[activeBox]}
+              onUpdateClip={(clipIndex, patch) =>
+                updateClip(activeBox, clipIndex, patch)
+              }
+              onRemoveClip={(clipIndex) => removeClip(activeBox, clipIndex)}
+              onReorderClips={(from, to) =>
+                reorderClips(activeBox, from, to)
+              }
+              onAddClip={() => replaceFileViaPicker(activeBox)}
+              onClose={() => setActiveBox(null)}
+            />
+          ) : (
+            <MediaBoxEditor
+              item={media[activeBox]}
+              box={template.boxes[activeBox]}
+              boxIndex={activeBox}
+              onUpdate={(patch) => updateItem(activeBox, patch)}
+              onReplace={() => replaceFileViaPicker(activeBox)}
+              onDelete={() => removeItem(activeBox)}
+              onClose={() => setActiveBox(null)}
+            />
+          )}
+        </>
       )}
     </section>
   );

@@ -292,12 +292,12 @@ export async function renderPhotoCollage({
   // Judul dan tanggal (tunggu font siap agar teks terrender dengan benar)
   await drawTitleAndDateReady(ctx, title, date, template.titleBox);
 
-  // Setiap media dalam kotaknya
+  // Setiap media dalam kotaknya (jangan prepareOrientedImage karena
+  // browser modern sudah memutar EXIF otomatis, jangan diputar dua kali)
   template.boxes.forEach((box, i) => {
     const item = items[i];
     if (!item || !item.image) return;
-    const prepared = prepareOrientedImage(item.image, item.orientation || 1);
-    drawMediaCover(ctx, prepared, box, item);
+    drawMediaCover(ctx, item.image, box, item);
   });
 
   const mime = format === 'png' ? 'image/png' : 'image/jpeg';

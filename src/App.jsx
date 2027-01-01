@@ -18,6 +18,13 @@ const EMPTY_ITEM = {
   videoHeight: 0,
 };
 
+// Untuk kotak video (kolase 2): struktur dengan array klip
+const EMPTY_VIDEO_BOX = {
+  id: Date.now(),
+  type: 'video',
+  clips: [],
+};
+
 export default function App() {
   const [step, setStep] = useState('template'); // 'template' | 'editor'
   const [template, setTemplate] = useState(null);
@@ -34,8 +41,15 @@ export default function App() {
   const [resultFileName, setResultFileName] = useState(null);
   const [downloadFormat, setDownloadFormat] = useState('jpg');
   const [audioOption, setAudioOption] = useState('top');
+  const [videoDuration, setVideoDuration] = useState(15);
 
-  const newMediaList = useCallback((count) => {
+  const newMediaList = useCallback((count, isVideo = false) => {
+    if (isVideo) {
+      return Array.from({ length: count }, (_, i) => ({
+        ...EMPTY_VIDEO_BOX,
+        id: Date.now() + 1000 + i,
+      }));
+    }
     return Array.from({ length: count }, (_, i) => ({
       id: Date.now() + 1000 + i,
       ...EMPTY_ITEM,
@@ -46,7 +60,7 @@ export default function App() {
     setTemplate(tpl);
     setTitle('');
     setDate('');
-    setMedia(newMediaList(tpl.mediaCount));
+    setMedia(newMediaList(tpl.mediaCount, tpl.type === 'video'));
     setActiveBox(null);
     setResultUrl(null);
     setResultBlob(null);
@@ -55,6 +69,7 @@ export default function App() {
     setError(null);
     setProgress(0);
     setIsProcessing(false);
+    setVideoDuration(15);
     setStep('editor');
   }, [newMediaList]);
 
@@ -72,6 +87,7 @@ export default function App() {
     setError(null);
     setProgress(0);
     setIsProcessing(false);
+    setVideoDuration(15);
   }, []);
 
   if (step === 'template') {
@@ -107,6 +123,8 @@ export default function App() {
       setDownloadFormat={setDownloadFormat}
       audioOption={audioOption}
       setAudioOption={setAudioOption}
+      videoDuration={videoDuration}
+      setVideoDuration={setVideoDuration}
       onBack={goBack}
     />
   );
